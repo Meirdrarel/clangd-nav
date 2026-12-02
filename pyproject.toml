@@ -21,6 +21,10 @@ classifiers = [
     "Topic :: Software Development",
 ]
 
+[project.urls]
+Homepage = "https://github.com/Meirdrarel/clangd-nav"
+Issues = "https://github.com/Meirdrarel/clangd-nav/issues"
+
 [project.scripts]
 clangd-nav = "clangd_nav.cli:main"
 
