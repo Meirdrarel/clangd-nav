@@ -4,15 +4,25 @@ on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
 
 permissions:
   contents: read
+
+# The repository uses SHA-256 object format, which actions/checkout does not
+# support, so each job checks out with plain git (clone detects the format).
+env:
+  CHECKOUT: |
+    git clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+    git fetch --quiet origin "$GITHUB_REF"
+    git checkout --quiet --detach FETCH_HEAD
 
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        run: eval "$CHECKOUT"
       - uses: astral-sh/setup-uv@v6
       - run: uv run ruff check .
       - run: uv run ruff format --check .
@@ -25,8 +35,31 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        run: eval "$CHECKOUT"
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: ${{ matrix.python-version }}
       - run: uv run pytest -q
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        run: eval "$CHECKOUT"
+      - uses: astral-sh/setup-uv@v6
+      - run: uv build
+      - run: uvx twine check --strict dist/*
+
+  # Single required status check for branch protection.
+  ci-ok:
+    if: always()
+    needs: [lint, test, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All CI jobs passed
+        run: |
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "true" ]; then
+            echo "Some CI jobs did not succeed" >&2
+            exit 1
+          fi

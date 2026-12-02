@@ -1,27 +1,59 @@
 name: Release
 
+# main only changes through pull requests whose CI is green (branch protection),
+# so every push to main is a merged PR. A release is published when the merged
+# PR bumped the version in pyproject.toml; otherwise nothing is published.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CHECKOUT: |
+    git clone --quiet --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+    git fetch --quiet origin "$GITHUB_REF"
+    git checkout --quiet --detach FETCH_HEAD
+
 jobs:
-  build:
+  check-version:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        run: eval "$CHECKOUT"
       - uses: astral-sh/setup-uv@v6
-      - name: Check tag matches project version
+      - id: version
+        name: Is this version already on PyPI?
         run: |
           version=$(uv version --short)
-          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match pyproject version ${version}" >&2
-            exit 1
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          status=$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/clangd-nav/${version}/json")
+          if [ "$status" = "200" ]; then
+            echo "clangd-nav ${version} is already on PyPI; nothing to release."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
+
+  build:
+    needs: check-version
+    if: needs.check-version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        run: eval "$CHECKOUT"
+      - uses: astral-sh/setup-uv@v6
       - run: uv run pytest -q
       - run: uv build
+      - run: uvx twine check --strict dist/*
       - uses: actions/upload-artifact@v4
         with:
           name: dist
@@ -43,7 +75,7 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   github-release:
-    needs: publish-pypi
+    needs: [check-version, publish-pypi]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -54,4 +86,10 @@ jobs:
           path: dist/
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes
+          TAG: v${{ needs.check-version.outputs.version }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes
